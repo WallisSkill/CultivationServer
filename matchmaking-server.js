@@ -7,6 +7,10 @@ const DATA_FILE = path.join(process.env.DATA_DIR || __dirname, 'tianjiao.json');
 const LADDER_FILE = path.join(process.env.DATA_DIR || __dirname, 'ladder.json');
 const BOSS_FILE = path.join(process.env.DATA_DIR || __dirname, 'worldboss.json');
 const THRONE_FILE = path.join(process.env.DATA_DIR || __dirname, 'huvo.json');
+const EPOCH_FILE = path.join(process.env.DATA_DIR || __dirname, 'epoch.json');
+/* Tăng số này để xóa toàn bộ dữ liệu cũ khi deploy: bảng thiên kiêu, bảng PvP, boss thế giới, ngôi Hư Vô.
+   Phải bằng SAVE_EPOCH trong js/base/epoch.js của game */
+const DATA_EPOCH = 1;
 const THRONE_MIN_REALM = 32;
 const DUEL_MIN_REALM = 31;
 const DUEL_MAX_LOSSES = 5;
@@ -56,6 +60,19 @@ const BOSS_RESPAWN_MS = 3600000;
 const BOSS_MIN_UNITS = 50;
 const BOSS_TOP = 10;
 const BOSS_MAX_PENDING = 7;
+
+/* Chạy một lần mỗi thời đại, trước khi đọc bất kỳ file nào */
+function clearOldEpoch() {
+    let saved = 0;
+    try { saved = Number(JSON.parse(fs.readFileSync(EPOCH_FILE, 'utf8')).epoch) || 0; } catch { }
+    if (saved === DATA_EPOCH) return;
+    [DATA_FILE, LADDER_FILE, BOSS_FILE, THRONE_FILE].forEach(file => fs.rmSync(file, { force: true }));
+    fs.writeFileSync(EPOCH_FILE, JSON.stringify({ epoch: DATA_EPOCH }));
+    console.log(`Data epoch ${saved} -> ${DATA_EPOCH}: old boards, ladder, bosses and throne removed`);
+}
+
+/* Tab game cũ còn mở vẫn gửi điểm của save cũ: các lệnh làm đổi dữ liệu lâu dài chỉ nhận từ bản cùng thời đại */
+const EPOCH_BOUND = new Set(['tianjiao_report', 'huvo_win', 'huvo_join', 'huvo_challenge', 'huvo_duel_win', 'huvo_claim', 'ranked_result', 'ranked_claim', 'boss_hit', 'boss_claim', 'find_match']);
 
 /* Ngày theo giờ Việt Nam */
 function currentDay() {
@@ -119,6 +136,8 @@ function loadRecords() {
 function createWebSocketServer({ server } = {}) {
     if (!server) throw new Error('HTTP server instance is required');
     const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD_BYTES });
+
+    clearOldEpoch();
 
     const clients = new Map();          // socket -> { id, profile, finding }
     const ids = new Map();              // profileId -> socket
@@ -730,6 +749,11 @@ function createWebSocketServer({ server } = {}) {
             let msg = {};
             try { msg = JSON.parse(data.toString()); } catch {
                 socket.send(JSON.stringify({ type: 'info', message: 'Invalid JSON.' }));
+                return;
+            }
+
+            if (EPOCH_BOUND.has(msg.type) && (Number((clients.get(socket)?.profile || msg.profile)?.epoch) || 0) !== DATA_EPOCH) {
+                socket.send(JSON.stringify({ type: 'info', message: 'Bản game đã cũ, hãy tải lại trang.' }));
                 return;
             }
 
